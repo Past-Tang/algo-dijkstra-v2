@@ -1,5 +1,4 @@
 import gc
-import _io
 import _json
 from _heapq import heapify, heappop, heappush
 from itertools import islice
@@ -35,39 +34,65 @@ def _get_env_dir(k_str: str, k_bytes: bytes, fallback: str) -> str:
     return val.decode() if isinstance(val, bytes) else val
 
 
-def _read_int_tokens(in_path: str) -> list[int]:
-    with _io.open(in_path, "rb", buffering=0) as f:
-        sz = _os.fstat(f.fileno()).st_size
-        buf = bytearray(sz + 1)
-        buf[0] = 91  # '['
-        mv = memoryview(buf)
-        nread = f.readinto(mv[1:])
-        while nread < sz:
-            more = f.readinto(mv[1 + nread :])
-            if not more:
-                break
-            nread += more
+_RFLAGS = _os.O_RDONLY | getattr(_os, "O_BINARY", 0)
+_READ_CHUNK = 65536
 
-    if nread > 0 and buf[nread] == 10 and (nread == 1 or buf[nread - 1] != 13):
-        buf[nread] = 93  # ']'
+
+def _read_int_tokens(in_path: str) -> list[int]:
+    fd = _os.open(in_path, _RFLAGS)
+    nums: list[int] = []
+    ext = nums.extend
+    rem_b = b""
+    trans = _DELIM_TRANS
+    scan = _FAST_SCAN
+    csz = _READ_CHUNK
+
+    while True:
+        chunk = _os.read(fd, csz)
+        if not chunk:
+            break
+        if rem_b:
+            chunk = rem_b + chunk
+            rem_b = b""
+        c1 = chunk.rfind(32)
+        c2 = chunk.rfind(10)
+        cut = c1 if c1 > c2 else c2
+        if cut <= 0:
+            rem_b = chunk
+            continue
+        seg = chunk[:cut]
+        rem_b = chunk[cut + 1 :]
         try:
-            text = buf.translate(_DELIM_TRANS).decode("latin1")
-            parsed, end_pos = _FAST_SCAN(text, 0)
+            text = "[" + seg.translate(trans).decode("ascii") + "]"
+            parsed, end_pos = scan(text, 0)
             if end_pos == len(text):
-                return parsed
+                ext(parsed)
+                continue
         except Exception:
             pass
-        buf[nread] = 10
+        ext(map(int, seg.split()))
 
-    return list(map(int, bytes(mv[1 : 1 + nread]).split()))
+    _os.close(fd)
+    if rem_b:
+        tail = rem_b.strip()
+        if tail:
+            try:
+                text = "[" + tail.translate(trans).decode("ascii") + "]"
+                parsed, end_pos = scan(text, 0)
+                if end_pos == len(text):
+                    ext(parsed)
+                    return nums
+            except Exception:
+                pass
+            ext(map(int, tail.split()))
+    return nums
 
 
 def _solve_batch(nums: list[int]) -> bytes:
     it = iter(nums)
     it3 = zip(it, it, it)
     t_count = next(it)
-    out: list[str] = []
-    out_app = out.append
+    out = [None] * t_count
 
     _pop = heappop
     _push = heappush
@@ -75,24 +100,24 @@ def _solve_batch(nums: list[int]) -> bytes:
     _islice = islice
     inf = 1 << 89
 
-    for _ in range(t_count):
+    for t_idx in range(t_count):
         n = next(it)
         m = next(it)
         if n == 1:
             if m:
                 for _ in _islice(it3, m):
                     pass
-            out_app("0")
+            out[t_idx] = "0"
             continue
         if m == 0:
-            out_app("-1")
+            out[t_idx] = "-1"
             continue
         if n == 2:
             best_w = inf
             for u, v, w in _islice(it3, m):
                 if u == 0 and v == 1 and w < best_w:
                     best_w = w
-            out_app(str(best_w) if best_w is not inf else "-1")
+            out[t_idx] = str(best_w) if best_w is not inf else "-1"
             continue
 
         target = n - 1
@@ -101,7 +126,7 @@ def _solve_batch(nums: list[int]) -> bytes:
             adj[u].append(w * 8192 + v)
 
         if not adj[0]:
-            out_app("-1")
+            out[t_idx] = "-1"
             continue
         adj[target] = ()
 
@@ -163,9 +188,9 @@ def _solve_batch(nums: list[int]) -> bytes:
                                 rem = limit - base
                             else:
                                 _push(heap, nd)
-            out_app(str(limit >> 13))
+            out[t_idx] = str(limit >> 13)
         else:
-            out_app("-1")
+            out[t_idx] = "-1"
 
     return ("\n".join(out) + "\n").encode("ascii")
 
